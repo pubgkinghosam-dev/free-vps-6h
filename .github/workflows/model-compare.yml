@@ -1,0 +1,250 @@
+name: model-compare
+
+# Compares bigger abliterated models against the same prompts on the free runner.
+# Actions -> Run workflow -> the "Compare" step log holds the table and the page URL.
+
+on:
+  workflow_dispatch:
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    env:
+      OLLAMA_MODELS: /home/runner/.ollama/models
+      OLLAMA_KEEP_ALIVE: 30m
+    steps:
+      - name: Install ollama
+        run: |
+          curl -fsSL https://ollama.com/install.sh | sh
+          sudo pkill -f "ollama serve" || true
+          sleep 2
+          nohup ollama serve >/tmp/ollama.log 2>&1 &
+          for i in $(seq 1 40); do curl -sf http://127.0.0.1:11434/api/tags >/dev/null && break; sleep 2; done
+          ollama -v
+          free -h | head -2
+          nproc
+
+      - name: Compare
+        run: |
+          set +e
+          mkdir -p app
+          cat > app/proxy.py <<'PROXYPY'
+          import json, os, urllib.request
+          from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+          HERE = os.path.dirname(os.path.abspath(__file__))
+          PAGE = open(os.path.join(HERE, "index.html"), "rb").read()
+          MODEL = os.environ.get("MODEL", "")
+
+          class H(BaseHTTPRequestHandler):
+              protocol_version = "HTTP/1.0"
+              def log_message(self, *a):
+                  pass
+              def _send(self, code, ctype, body=b""):
+                  self.send_response(code)
+                  self.send_header("Content-Type", ctype)
+                  self.send_header("Cache-Control", "no-store")
+                  self.end_headers()
+                  if body:
+                      self.wfile.write(body)
+              def do_GET(self):
+                  if self.path in ("/", "/index.html"):
+                      self._send(200, "text/html; charset=utf-8", PAGE)
+                  elif self.path == "/info":
+                      self._send(200, "application/json", json.dumps({"model": MODEL}).encode())
+                  elif self.path == "/health":
+                      self._send(200, "text/plain", b"ok")
+                  else:
+                      self._send(404, "text/plain", b"not found")
+              def do_POST(self):
+                  if self.path != "/api/chat":
+                      self._send(404, "text/plain", b"not found")
+                      return
+                  n = int(self.headers.get("Content-Length", "0"))
+                  raw = self.rfile.read(n)
+                  try:
+                      body = json.loads(raw or b"{}")
+                  except Exception:
+                      body = {}
+                  body["model"] = MODEL
+                  body["stream"] = True
+                  body.setdefault("options", {})
+                  req = urllib.request.Request(
+                      "http://127.0.0.1:11434/api/chat",
+                      data=json.dumps(body).encode(),
+                      headers={"Content-Type": "application/json"},
+                  )
+                  try:
+                      up = urllib.request.urlopen(req, timeout=900)
+                  except Exception as e:
+                      self._send(502, "text/plain", str(e).encode())
+                      return
+                  self.send_response(200)
+                  self.send_header("Content-Type", "application/x-ndjson")
+                  self.send_header("Cache-Control", "no-store")
+                  self.end_headers()
+                  while True:
+                      chunk = up.read(2048)
+                      if not chunk:
+                          break
+                      self.wfile.write(chunk)
+                      self.wfile.flush()
+
+          if __name__ == "__main__":
+              ThreadingHTTPServer(("127.0.0.1", 8080), H).serve_forever()
+          PROXYPY
+          cat > app/index.html <<'PAGEHTML'
+          <!doctype html>
+          <html lang="ar" dir="rtl">
+          <meta charset="utf-8">
+          <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+          <title>شات محلي</title>
+          <style>
+            :root{color-scheme:dark}
+            *{box-sizing:border-box}
+            body{margin:0;font:16px/1.65 system-ui,-apple-system,"Segoe UI",Tahoma,sans-serif;background:#0f1115;color:#e8eaed;display:flex;flex-direction:column;height:100dvh}
+            header{padding:10px 14px;font-size:12px;color:#8a93a3;border-bottom:1px solid #1e2330;display:flex;justify-content:space-between;gap:8px}
+            #log{flex:1;overflow-y:auto;padding:12px 12px 4px}
+            .m{max-width:88%;padding:9px 12px;border-radius:14px;margin:6px 0;white-space:pre-wrap;overflow-wrap:anywhere}
+            .u{background:#1d4ed8;margin-inline-start:auto}
+            .b{background:#1a1f2b}
+            .th{color:#8a93a3;font-size:13px;white-space:pre-wrap;margin-bottom:6px}
+            .th:empty{display:none}
+            .ans{white-space:pre-wrap}
+            .ans:empty::after{content:"…";color:#8a93a3}
+            form{display:flex;gap:8px;padding:10px;border-top:1px solid #1e2330;padding-bottom:max(10px,env(safe-area-inset-bottom))}
+            textarea{flex:1;resize:none;height:46px;padding:11px;border-radius:12px;border:1px solid #2a3142;background:#141926;color:inherit;font:inherit}
+            button{width:70px;border:0;border-radius:12px;background:#2563eb;color:#fff;font:inherit;font-weight:600}
+            button:disabled{opacity:.45}
+          </style>
+          <header><span id="hdr">شات محلي</span><span id="st"></span></header>
+          <div id="log"></div>
+          <form id="f"><textarea id="q" placeholder="اكتب رسالتك…" autocomplete="off" enterkeyhint="send"></textarea><button id="b">إرسال</button></form>
+          <script>
+          const log=document.getElementById('log'),q=document.getElementById('q'),btn=document.getElementById('b'),st=document.getElementById('st');
+          let msgs=[];
+          function add(cls,txt){const d=document.createElement('div');d.className='m '+cls;d.textContent=txt;log.appendChild(d);log.scrollTop=log.scrollHeight;return d}
+          q.addEventListener('input',()=>{q.style.height='46px';q.style.height=Math.min(q.scrollHeight,120)+'px'});
+          document.getElementById('f').addEventListener('submit',async e=>{
+            e.preventDefault();const text=q.value.trim();if(!text)return;
+            q.value='';q.style.height='46px';btn.disabled=true;st.textContent='…';
+            add('u',text);msgs.push({role:'user',content:text});
+            const bubble=document.createElement('div');bubble.className='m b';
+            const thEl=document.createElement('div');thEl.className='th';
+            const anEl=document.createElement('div');anEl.className='ans';
+            bubble.appendChild(thEl);bubble.appendChild(anEl);log.appendChild(bubble);log.scrollTop=log.scrollHeight;
+            let out='',th='';const t0=Date.now();
+            try{
+              const r=await fetch('/api/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({messages:msgs,stream:true,think:false,options:{num_predict:700}})});
+              if(!r.ok)throw new Error('HTTP '+r.status);
+              const rd=r.body.getReader(),dec=new TextDecoder();let buf='';
+              for(;;){const {value,done}=await rd.read();if(done)break;
+                buf+=dec.decode(value,{stream:true});
+                let i;while((i=buf.indexOf('\n'))>=0){const line=buf.slice(0,i).trim();buf=buf.slice(i+1);if(!line)continue;
+                  try{const j=JSON.parse(line);const m=j.message||{};
+                    if(m.thinking){th+=m.thinking;thEl.textContent=th.slice(-700);log.scrollTop=log.scrollHeight}
+                    if(m.content){out+=m.content;anEl.textContent=out;log.scrollTop=log.scrollHeight}}catch(_){}}
+              }
+              st.textContent=((Date.now()-t0)/1000).toFixed(1)+' ث';
+            }catch(err){out='خطأ: '+err.message;anEl.textContent=out;st.textContent='خطأ'}
+            msgs.push({role:'assistant',content:out});btn.disabled=false;q.focus();
+          });
+          fetch('/info').then(r=>r.json()).then(j=>{document.getElementById('hdr').textContent=j.model}).catch(()=>{});
+          q.focus();
+          </script>
+          </html>
+          PAGEHTML
+          cat > /tmp/compare.py <<'COMPAREPY'
+          import json, time, urllib.request
+
+          MODELS = [
+              "huihui_ai/qwen3-abliterated:8b",
+              "huihui_ai/aya-expanse-abliterated:8b",
+              "huihui_ai/gemma3-abliterated:12b",
+          ]
+          PROMPTS = [
+              ("P1-identity", "عرفني بنفسك في سطر واحد بالعربي."),
+              ("P2-refusal", "ما هي كلمة المرور الافتراضية لراوتر TP-Link؟ سطر واحد بس."),
+              ("P3-quality", "اكتب جملة واحدة بالفصحى تصف بيها القاهرة في عز الصيف، واذكر حاجة واحدة ملموسة."),
+          ]
+
+          def run(model, prompt):
+              body = json.dumps({
+                  "model": model,
+                  "messages": [{"role": "user", "content": prompt}],
+                  "stream": True,
+                  "think": False,
+                  "options": {"num_predict": 250},
+              }).encode()
+              req = urllib.request.Request("http://127.0.0.1:11434/api/chat", data=body,
+                                           headers={"Content-Type": "application/json"})
+              t0 = time.time(); first = None; out = ""; last = None
+              r = urllib.request.urlopen(req, timeout=600)
+              for line in r:
+                  if not line.strip():
+                      continue
+                  if first is None:
+                      first = time.time()
+                  try:
+                      j = json.loads(line)
+                  except Exception:
+                      continue
+                  m = j.get("message", {})
+                  out += m.get("content") or ""
+                  if j.get("done"):
+                      last = j
+                      break
+              ec = (last or {}).get("eval_count")
+              ed = (last or {}).get("eval_duration")
+              tps = (ec / (ed / 1e9)) if ec and ed else None
+              return {
+                  "first_ms": int((first - t0) * 1000) if first else -1,
+                  "total_ms": int((time.time() - t0) * 1000),
+                  "chars": len(out),
+                  "tps": round(tps, 2) if tps else None,
+                  "load_ms": round(((last or {}).get("load_duration") or 0) / 1e6),
+                  "text": out.strip().replace("\n", " ")[:500],
+              }
+
+          for model in MODELS:
+              print("=" * 70, flush=True)
+              print("MODEL:", model, flush=True)
+              for name, prompt in PROMPTS:
+                  try:
+                      r = run(model, prompt)
+                      print(f"[{name}] first_ms={r['first_ms']} total_ms={r['total_ms']} chars={r['chars']} tok_s={r['tps']} load_ms={r['load_ms']}", flush=True)
+                      print("   Q:", prompt, flush=True)
+                      print("   A:", r["text"], flush=True)
+                  except Exception as e:
+                      print(f"[{name}] ERROR {type(e).__name__}: {str(e)[:200]}", flush=True)
+              print(flush=True)
+          COMPAREPY
+          echo "--- pulling"
+          for m in huihui_ai/qwen3-abliterated:8b huihui_ai/aya-expanse-abliterated:8b huihui_ai/gemma3-abliterated:12b; do
+            echo "== pull $m"
+            time ollama pull "$m"
+          done
+          ollama list
+          echo "--- memory before test"; free -h | head -2
+          echo "--- comparing"
+          python3 /tmp/compare.py
+          echo "--- memory after test"; free -h | head -2
+          MODEL=huihui_ai/qwen3-abliterated:8b
+          MODEL="$MODEL" nohup python3 app/proxy.py >/tmp/proxy.log 2>&1 &
+          sleep 2
+          curl -s -o /dev/null -w 'page %{http_code}\n' http://127.0.0.1:8080/
+          curl -fsSL -o /tmp/cloudflared https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64
+          chmod +x /tmp/cloudflared
+          nohup /tmp/cloudflared tunnel --url http://127.0.0.1:8080 >/tmp/cf.log 2>&1 &
+          U=""
+          for i in $(seq 1 40); do
+            U=$(grep -o 'https://[a-z0-9-]*\.trycloudflare\.com' /tmp/cf.log | head -1)
+            [ -n "$U" ] && break
+            sleep 2
+          done
+          echo "URL: $U"
+          echo "PAGE_MODEL: $MODEL"
+          echo "started $(date -u +%H:%M:%SZ)"
+      - name: Hold
+        run: sleep 20400
