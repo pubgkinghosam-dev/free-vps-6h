@@ -1,8 +1,8 @@
 name: free-vps
 
-# 6-hour free box on a GitHub-hosted runner (4 vCPU / 16 GB RAM / 14 GB SSD).
-# Run it from the Actions tab: Run workflow. Then open the job log to get the
-# SSH line. The box dies when the job ends, and nothing on its disk survives.
+# A 6-hour Linux box on a GitHub-hosted runner (4 vCPU / 16 GB RAM / 145 GB disk).
+# Actions tab -> Run workflow -> open the job log -> take the "SSH:" line.
+# The box dies when the job ends and nothing on its disk survives.
 
 on:
   workflow_dispatch:
@@ -37,11 +37,15 @@ jobs:
           fi
           tmate -V
 
-      - name: Open shell and hold
+      - name: Open shell
         run: |
           tmate -S /tmp/tmate.sock new-session -d
           tmate -S /tmp/tmate.sock wait tmate-ready
           echo "SSH: $(tmate -S /tmp/tmate.sock display -p '#{tmate_ssh}')"
           echo "WEB: $(tmate -S /tmp/tmate.sock display -p '#{tmate_web}')"
-          echo "started $(date -u +%H:%M:%SZ), holding"
+          echo "started $(date -u +%H:%M:%SZ)"
+
+      - name: Hold
+        run: |
+          echo "holding; cancel the run to stop it"
           sleep 20400
