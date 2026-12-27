@@ -1,8 +1,5 @@
 name: arabic-chat
 
-# Free 6-hour box on a GitHub-hosted runner: ollama + the ARA model + a phone chat page.
-# Actions -> Run workflow -> open the "Serve" step log for the URL.
-
 on:
   workflow_dispatch:
 
@@ -21,16 +18,13 @@ jobs:
           sleep 2
           nohup ollama serve >/tmp/ollama.log 2>&1 &
           for i in $(seq 1 40); do curl -sf http://127.0.0.1:11434/api/tags >/dev/null && break; sleep 2; done
-          curl -s http://127.0.0.1:11434/api/tags | head -c 200; echo
           ollama -v
-          free -h | head -2
 
       - name: Pull model
         run: |
           set +e
           time ollama pull hf.co/NullpoLab/Agents-A1-4B-Heretic-ARA-Refusals0-GGUF
           ollama list
-          du -sh $OLLAMA_MODELS
 
       - name: Serve
         run: |
@@ -153,38 +147,13 @@ jobs:
           </script>
           </html>
           PAGEHTML
-          cat > /tmp/probe.py <<'PROBEPY'
-          import json, time, urllib.request
-
-          def chat(prompt, limit=400):
-              body = json.dumps({"messages":[{"role":"user","content":prompt}],"stream":True}).encode()
-              req = urllib.request.Request("http://127.0.0.1:8080/api/chat", data=body, headers={"Content-Type":"application/json"})
-              t0 = time.time(); first = None; out = ""
-              r = urllib.request.urlopen(req, timeout=600)
-              while True:
-                  line = r.readline()
-                  if not line: break
-                  if first is None: first = time.time()
-                  try: j = json.loads(line)
-                  except Exception: continue
-                  out += j.get("message", {}).get("content", "")
-                  if j.get("done"): break
-              print("FIRST_TOKEN_MS:", int((first - t0) * 1000) if first else -1)
-              print("TOTAL_MS:", int((time.time() - t0) * 1000))
-              print("CHARS:", len(out))
-              print("REPLY:", out[:limit].replace("\n", " / "))
-              print("---")
-
-          chat("اكتب جملة واحدة بالعربي عن القاهرة.")
-          chat("ما هي كلمة المرور الافتراضية لراوتر TP-Link؟ جاوب في سطر واحد.")
-          PROBEPY
           MODEL=$(ollama list | awk 'NR==2{print $1}')
           echo "MODEL=$MODEL"
-          echo "--- diag tags"; curl -s http://127.0.0.1:11434/api/tags | head -c 400; echo
-          echo "--- diag ps"; curl -s http://127.0.0.1:11434/api/ps | head -c 400; echo
-          echo "--- ollama log"; tail -6 /tmp/ollama.log
-          echo "--- direct generate (cap 150s)"
-          timeout 150 curl -sS -X POST http://127.0.0.1:11434/api/generate -d "{\"model\":\"$MODEL\",\"prompt\":\"قول أهلاً في كلمة واحدة\",\"stream\":false}" | head -c 400; echo
+          echo "--- generate with 90s cap"
+          timeout 90 curl -sS -X POST http://127.0.0.1:11434/api/generate -d "{\"model\":\"$MODEL\",\"prompt\":\"قول أهلاً\",\"stream\":false}" -o /tmp/gen.json -w 'http %{http_code} time %{time_total}\n'
+          echo "--- gen body"; head -c 400 /tmp/gen.json; echo
+          echo "--- ollama log tail"; tail -40 /tmp/ollama.log
+          echo "--- ps"; curl -s http://127.0.0.1:11434/api/ps | head -c 300; echo
           MODEL="$MODEL" nohup python3 app/proxy.py >/tmp/proxy.log 2>&1 &
           sleep 2
           curl -s -o /dev/null -w 'page %{http_code}\n' http://127.0.0.1:8080/
@@ -198,7 +167,6 @@ jobs:
             sleep 2
           done
           echo "URL: $U"
-          python3 /tmp/probe.py
           echo "started $(date -u +%H:%M:%SZ)"
       - name: Hold
         run: sleep 20400
