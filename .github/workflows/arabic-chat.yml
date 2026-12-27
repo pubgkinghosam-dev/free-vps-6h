@@ -2,7 +2,7 @@ name: arabic-chat
 
 # Free 6-hour box on a GitHub-hosted runner: ollama + the ARA model + a phone chat page.
 # Actions -> Run workflow -> open the "Serve" step log for the URL.
-# The model is a thinking model: it streams its reasoning first, then the answer.
+# think:false is set so the model answers directly instead of spending the budget reasoning.
 
 on:
   workflow_dispatch:
@@ -141,7 +141,7 @@ jobs:
             bubble.appendChild(thEl);bubble.appendChild(anEl);log.appendChild(bubble);log.scrollTop=log.scrollHeight;
             let out='',th='';const t0=Date.now();
             try{
-              const r=await fetch('/api/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({messages:msgs,stream:true,options:{num_predict:700}})});
+              const r=await fetch('/api/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({messages:msgs,stream:true,think:false,options:{num_predict:700}})});
               if(!r.ok)throw new Error('HTTP '+r.status);
               const rd=r.body.getReader(),dec=new TextDecoder();let buf='';
               for(;;){const {value,done}=await rd.read();if(done)break;
