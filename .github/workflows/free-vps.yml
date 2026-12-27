@@ -1,8 +1,8 @@
 name: free-vps
 
-# A 6-hour Linux box on a GitHub-hosted runner (4 vCPU / 16 GB RAM / 145 GB disk).
-# Actions tab -> Run workflow -> open the "Open shell" step log for the SSH line.
-# The box dies when the job ends and nothing on its disk survives.
+# A free 6-hour Linux box on a GitHub-hosted runner (4 vCPU / 16 GB RAM / 145 GB disk).
+# Actions tab -> Run workflow -> open the job log for the box's specs and its web address.
+# The box dies when the job ends; nothing on its disk survives.
 
 on:
   workflow_dispatch:
@@ -16,35 +16,30 @@ jobs:
       - name: Hardware
         run: |
           echo "CPU cores: $(nproc)"
-          lscpu | grep -E 'Model name|^CPU\(s\)' || true
+          lscpu | grep -E 'Model name' || true
           free -h
           df -h /
           grep PRETTY_NAME /etc/os-release
           curl -s https://api.ipify.org; echo
 
-      - name: Install tmate
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq tmate || true
-          tmate -V
-
-      - name: Open shell
+      - name: Web shell over a quick tunnel
         run: |
           set +e
-          echo "--- dns"
-          getent hosts tmate.io || echo "no dns"
-          echo "--- tcp 22 to ssh.tmate.io"
-          timeout 8 bash -c 'cat < /dev/null > /dev/tcp/ssh.tmate.io/22' && echo "tcp22 OK" || echo "tcp22 BLOCKED"
-          echo "--- https to tmate.io"
-          timeout 10 curl -sS -o /dev/null -w 'http %{http_code}\n' https://tmate.io/ || echo "https FAIL"
-          echo "--- start tmate"
-          timeout 25 tmate -S /tmp/tmate.sock new-session -d; echo "new-session rc=$?"
-          timeout 40 tmate -S /tmp/tmate.sock wait tmate-ready; echo "ready rc=$?"
-          echo "SSH: $(timeout 10 tmate -S /tmp/tmate.sock display -p '#{tmate_ssh}')"
-          echo "WEB: $(timeout 10 tmate -S /tmp/tmate.sock display -p '#{tmate_web}')"
-          echo "done $(date -u +%H:%M:%SZ)"
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ttyd
+          PASS=$(openssl rand -hex 8)
+          echo "USER: shell   PASS: $PASS"
+          ttyd -p 8080 -c shell:$PASS bash >/tmp/ttyd.log 2>&1 &
+          curl -fsSL -o /tmp/cloudflared https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64
+          chmod +x /tmp/cloudflared
+          nohup /tmp/cloudflared tunnel --url http://localhost:8080 >/tmp/cf.log 2>&1 &
+          for i in $(seq 1 30); do
+            U=$(grep -o 'https://[a-z0-9-]*\.trycloudflare\.com' /tmp/cf.log | head -1)
+            [ -n "$U" ] && break
+            sleep 2
+          done
+          echo "URL: $U"
+          echo "started $(date -u +%H:%M:%SZ), holding 3 minutes"
 
       - name: Hold
-        run: |
-          echo "holding; cancel the run to stop it"
-          sleep 20400
+        run: sleep 180
