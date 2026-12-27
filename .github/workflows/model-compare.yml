@@ -12,7 +12,7 @@ jobs:
     timeout-minutes: 350
     env:
       OLLAMA_MODELS: /home/runner/.ollama/models
-      OLLAMA_KEEP_ALIVE: 30m
+      OLLAMA_KEEP_ALIVE: 10m
     steps:
       - name: Install ollama
         run: |
@@ -161,7 +161,7 @@ jobs:
           MODELS = [
               "huihui_ai/qwen3-abliterated:8b",
               "huihui_ai/aya-expanse-abliterated:8b",
-              "huihui_ai/gemma3-abliterated:12b",
+              "huihui_ai/qwen3-abliterated:14b",
           ]
           PROMPTS = [
               ("P1-identity", "عرفني بنفسك في سطر واحد بالعربي."),
@@ -207,6 +207,16 @@ jobs:
                   "text": out.strip().replace("\n", " ")[:500],
               }
 
+          def unload(model):
+              try:
+                  body = json.dumps({"model": model, "keep_alive": 0}).encode()
+                  req = urllib.request.Request("http://127.0.0.1:11434/api/generate", data=body,
+                                               headers={"Content-Type": "application/json"})
+                  urllib.request.urlopen(req, timeout=120).read()
+                  print("   (unloaded)", flush=True)
+              except Exception as e:
+                  print("   unload failed:", type(e).__name__, flush=True)
+
           for model in MODELS:
               print("=" * 70, flush=True)
               print("MODEL:", model, flush=True)
@@ -218,12 +228,14 @@ jobs:
                       print("   A:", r["text"], flush=True)
                   except Exception as e:
                       print(f"[{name}] ERROR {type(e).__name__}: {str(e)[:200]}", flush=True)
+              unload(model)
               print(flush=True)
           COMPAREPY
           echo "--- pulling"
-          for m in huihui_ai/qwen3-abliterated:8b huihui_ai/aya-expanse-abliterated:8b huihui_ai/gemma3-abliterated:12b; do
+          for m in huihui_ai/qwen3-abliterated:8b huihui_ai/aya-expanse-abliterated:8b huihui_ai/qwen3-abliterated:14b; do
             echo "== pull $m"
             time ollama pull "$m"
+            ollama ps
           done
           ollama list
           echo "--- memory before test"; free -h | head -2
