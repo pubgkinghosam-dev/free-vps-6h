@@ -10,27 +10,27 @@ jobs:
   chat:
     runs-on: ubuntu-latest
     timeout-minutes: 350
+    env:
+      OLLAMA_MODELS: /home/runner/.ollama/models
+      OLLAMA_KEEP_ALIVE: 1h
     steps:
       - name: Install ollama
         run: |
           curl -fsSL https://ollama.com/install.sh | sh
+          sudo pkill -f "ollama serve" || true
+          sleep 2
           nohup ollama serve >/tmp/ollama.log 2>&1 &
           for i in $(seq 1 40); do curl -sf http://127.0.0.1:11434/api/tags >/dev/null && break; sleep 2; done
+          curl -s http://127.0.0.1:11434/api/tags | head -c 200; echo
           ollama -v
           free -h | head -2
 
       - name: Pull model
         run: |
           set +e
-          echo "--- plain name"
           time ollama pull hf.co/NullpoLab/Agents-A1-4B-Heretic-ARA-Refusals0-GGUF
-          echo "rc=$?"
-          if ! ollama list | grep -qi heretic; then
-            echo "--- falling back to Q4_K_M"
-            time ollama pull hf.co/NullpoLab/Agents-A1-4B-Heretic-ARA-Refusals0-GGUF:Q4_K_M
-          fi
           ollama list
-          du -sh /usr/share/ollama/.ollama/models 2>/dev/null || du -sh ~/.ollama/models
+          du -sh $OLLAMA_MODELS
 
       - name: Serve
         run: |
@@ -180,6 +180,11 @@ jobs:
           PROBEPY
           MODEL=$(ollama list | awk 'NR==2{print $1}')
           echo "MODEL=$MODEL"
+          echo "--- diag tags"; curl -s http://127.0.0.1:11434/api/tags | head -c 400; echo
+          echo "--- diag ps"; curl -s http://127.0.0.1:11434/api/ps | head -c 400; echo
+          echo "--- ollama log"; tail -6 /tmp/ollama.log
+          echo "--- direct generate (cap 150s)"
+          timeout 150 curl -sS -X POST http://127.0.0.1:11434/api/generate -d "{\"model\":\"$MODEL\",\"prompt\":\"قول أهلاً في كلمة واحدة\",\"stream\":false}" | head -c 400; echo
           MODEL="$MODEL" nohup python3 app/proxy.py >/tmp/proxy.log 2>&1 &
           sleep 2
           curl -s -o /dev/null -w 'page %{http_code}\n' http://127.0.0.1:8080/
