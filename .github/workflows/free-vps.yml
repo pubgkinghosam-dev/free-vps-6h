@@ -1,7 +1,7 @@
 name: free-vps
 
 # A 6-hour Linux box on a GitHub-hosted runner (4 vCPU / 16 GB RAM / 145 GB disk).
-# Actions tab -> Run workflow -> open the job log -> take the "SSH:" line.
+# Actions tab -> Run workflow -> open the "Open shell" step log for the SSH line.
 # The box dies when the job ends and nothing on its disk survives.
 
 on:
@@ -16,34 +16,33 @@ jobs:
       - name: Hardware
         run: |
           echo "CPU cores: $(nproc)"
-          lscpu | grep -E 'Model name|^CPU\(s\)|Thread|Core' || true
-          echo "--- memory"
+          lscpu | grep -E 'Model name|^CPU\(s\)' || true
           free -h
-          echo "--- disk"
           df -h /
-          echo "--- os"
           grep PRETTY_NAME /etc/os-release
-          echo "--- egress ip"
           curl -s https://api.ipify.org; echo
 
       - name: Install tmate
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq tmate || true
-          if ! command -v tmate >/dev/null; then
-            curl -fsSL -o /tmp/tmate.txz https://github.com/tmate-io/tmate/releases/download/2.4.0/tmate-2.4.0-static-linux-amd64.tar.xz
-            tar -xJf /tmp/tmate.txz -C /tmp
-            sudo install -m 755 /tmp/tmate-2.4.0-static-linux-amd64/tmate /usr/local/bin/tmate
-          fi
           tmate -V
 
       - name: Open shell
         run: |
-          tmate -S /tmp/tmate.sock new-session -d
-          tmate -S /tmp/tmate.sock wait tmate-ready
-          echo "SSH: $(tmate -S /tmp/tmate.sock display -p '#{tmate_ssh}')"
-          echo "WEB: $(tmate -S /tmp/tmate.sock display -p '#{tmate_web}')"
-          echo "started $(date -u +%H:%M:%SZ)"
+          set +e
+          echo "--- dns"
+          getent hosts tmate.io || echo "no dns"
+          echo "--- tcp 22 to ssh.tmate.io"
+          timeout 8 bash -c 'cat < /dev/null > /dev/tcp/ssh.tmate.io/22' && echo "tcp22 OK" || echo "tcp22 BLOCKED"
+          echo "--- https to tmate.io"
+          timeout 10 curl -sS -o /dev/null -w 'http %{http_code}\n' https://tmate.io/ || echo "https FAIL"
+          echo "--- start tmate"
+          timeout 25 tmate -S /tmp/tmate.sock new-session -d; echo "new-session rc=$?"
+          timeout 40 tmate -S /tmp/tmate.sock wait tmate-ready; echo "ready rc=$?"
+          echo "SSH: $(timeout 10 tmate -S /tmp/tmate.sock display -p '#{tmate_ssh}')"
+          echo "WEB: $(timeout 10 tmate -S /tmp/tmate.sock display -p '#{tmate_web}')"
+          echo "done $(date -u +%H:%M:%SZ)"
 
       - name: Hold
         run: |
